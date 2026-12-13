@@ -54,6 +54,16 @@ node diagnose.mjs --bot andrea-aka-striker --matches 20 \
 Output is a Markdown report on stdout (and, with `--out`, a dated
 `diagnostic-<bot>-<date>.md` plus the raw `evidence-<bot>-<date>.json`).
 
+Track verdicts across runs with `--csv <file.csv>`: it writes the same
+claims–evidence map and the three hypotheses as one flat CSV (one row
+per claim, one row per hypothesis, one row per map family when the
+simulator ran), so you can diff two runs in a spreadsheet and see
+whether e.g. C2 is still REFUTED after your patch. Added in PR #2.
+
+```sh
+node diagnose.mjs --bot andrea-aka-striker --matches 20 --csv ./reports/claims.csv
+```
+
 ## Real example — andrea-aka-striker, 13 Dec 2026
 
 Live profile at the time: rank 483/500, rating 1119 ± 34, W-L-D 41-39-30
