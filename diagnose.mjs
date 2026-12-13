@@ -27,6 +27,9 @@
  *   node diagnose.mjs --bot andrea-aka-striker --matches 20
  *   node diagnose.mjs --bot andrea-aka-striker --matches 20 \
  *     --local-test ../controller.js --seeds 8 --out ./reports
+ *   node diagnose.mjs --bot andrea-aka-striker --matches 20 --csv ./reports/claims.csv
+ *     (--csv exports the claims–evidence map + hypotheses as a flat CSV
+ *      so verdicts can be tracked across runs; added in PR #2.)
  */
 import { execFile } from "node:child_process";
 import { writeFile, mkdir } from "node:fs/promises";
@@ -39,7 +42,7 @@ const UA = { "User-Agent": "overwatch-diagnostic/1.0 (+https://battle.training)"
 
 // ---------------------------------------------------------------- args
 function parseArgs(argv) {
-  const o = { bot: null, matches: 20, localTest: null, seeds: 8, out: null };
+  const o = { bot: null, matches: 20, localTest: null, seeds: 8, out: null, csv: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--bot") o.bot = argv[++i];
@@ -47,6 +50,7 @@ function parseArgs(argv) {
     else if (a === "--local-test") o.localTest = argv[++i];
     else if (a === "--seeds") o.seeds = Math.max(1, parseInt(argv[++i], 10) || 8);
     else if (a === "--out") o.out = argv[++i];
+    else if (a === "--csv") o.csv = argv[++i];
     else if (a === "--help" || a === "-h") { usage(); process.exit(0); }
     else { console.error(`unknown argument: ${a}`); usage(); process.exit(2); }
   }
@@ -54,7 +58,7 @@ function parseArgs(argv) {
   return o;
 }
 function usage() {
-  console.log("usage: node diagnose.mjs --bot <name> [--matches N] [--local-test <controller.js> [--seeds N]] [--out <dir>]");
+  console.log("usage: node diagnose.mjs --bot <name> [--matches N] [--local-test <controller.js> [--seeds N]] [--out <dir>] [--csv <file.csv>]");
 }
 
 // ---------------------------------------------------------------- fetch
@@ -417,6 +421,57 @@ function renderMd(o) {
   return L.join("\n");
 }
 
+// ------------------------------------------------------- CSV export (PR #2)
+// Feature added 13 Dec 2026 (PR #2): the claims–evidence map is the part
+// a bot author actually re-checks week after week, but a Markdown table
+// cannot be sorted or diffed in a spreadsheet. --csv writes the same
+// verdicts as one flat, machine-readable table: one row per claim, then
+// one row per hypothesis, so a bot author can track "did C2 stay REFUTED
+// after my patch?" across runs by diffing two CSVs. Method:
+// claims-evidence-map (the verdict is the product, not the prose) +
+// elite-agent-methods test-fix loop (the export is verified against the
+// live report in the same run, never hand-written).
+function csvCell(v) {
+  // RFC 4180 quoting: quote when the cell holds a comma, a quote, or a
+  // newline; a quote inside a quoted cell is doubled. No cell is ever
+  // silently truncated — a verdict you cannot read is a verdict lost.
+  const s = String(v ?? "");
+  if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+function csvRow(cells) {
+  return cells.map(csvCell).join(",");
+}
+function claimsToCsv(o) {
+  // One flat table, two sections, same columns throughout so a spreadsheet
+  // can filter by kind: claim rows carry the verdict, hypothesis rows
+  // carry the evidence score instead (their "verdict" is LEADS or not).
+  const { bot, s, claims, hs, families, fetchedAt } = o;
+  const L = [];
+  L.push(csvRow(["bot", "fetched_utc", "sets", "kind", "id", "verdict_or_score", "statement", "evidence"]));
+  for (const c of claims) {
+    L.push(csvRow([bot, fetchedAt, s.n, "claim", c.id, c.verdict, c.claim, c.evidence.join(" ")]));
+  }
+  for (const h of hs) {
+    L.push(csvRow([bot, fetchedAt, s.n, "hypothesis", h.id, h.winner ? `LEADS ${h.score}` : String(h.score), h.name, h.test]));
+  }
+  if (families) {
+    for (const [fam, f] of Object.entries(families)) {
+      L.push(csvRow([bot, fetchedAt, s.n, "family", fam, f.error ? "ERROR" : String(f.winRate), `win rate ${f.winRate ?? "?"}% over ${f.games ?? "?"} games`, f.error || `hulls blocked ${f.blockedPct ?? "?"}%`]));
+    }
+  }
+  return L.join("\n") + "\n";
+}
+async function writeCsv(csvPath, o) {
+  // Write next to the caller's path, creating the parent dir if needed —
+  // the same convention as --out, so `node diagnose.mjs --csv
+  // reports/claims.csv` works from a fresh checkout.
+  const dir = path.dirname(csvPath);
+  if (dir && dir !== ".") await mkdir(dir, { recursive: true });
+  await writeFile(csvPath, claimsToCsv(o));
+  return csvPath;
+}
+
 // --------------------------------------------------------------------- main
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -445,6 +500,10 @@ async function main() {
   }
   const md = renderMd({ bot: args.bot, armor, s, claims, hs, worst, patch, families, fetchedAt });
   const evidence = { bot: args.bot, fetchedAt, profile, summary: s, claims, hypotheses: hs, worstLoss: worst, patch, families };
+  if (args.csv) {
+    const wrote = await writeCsv(args.csv, { bot: args.bot, s, claims, hs, families, fetchedAt });
+    console.log(`wrote ${wrote} (${claims.length} claims, ${hs.length} hypotheses)`);
+  }
   if (args.out) {
     await mkdir(args.out, { recursive: true });
     const stamp = fetchedAt.slice(0, 10);
